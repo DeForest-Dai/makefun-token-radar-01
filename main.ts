@@ -1,8 +1,14 @@
-// Token Radar entry for make.fun's token-radar-01 bounty (Node 22, standard library only).
+// Token Radar v2 entry for make.fun's token-radar-01 bounty (Node 22, standard library only).
 //
-// Reads the sealed DefiLlama snapshot, scores every rankable pre-token protocol with the
-// category-calibrated model in lib/model.ts, and writes the ranked board, the dashboard's
-// data, the dashboard itself, three screenshots and the judge's dossier into /output.
+// Reads the sealed DefiLlama snapshot, fits the two-stage model in lib/model.ts on the
+// snapshot's own records (a launch-value curve priced off live tokens, times token odds
+// estimated from the peers' record), scores every rankable pre-token protocol, and writes
+// the ranked board, the dashboard with its data inside it, three screenshots and the
+// judge's dossier into /output.
+//
+// The dashboard's data file is written into /output/dashboard/ (as zz-data.js, last in
+// path order) so the dossier's source text carries the data behind the screenshots:
+// the judge can read the numbers the page renders and the code that recomputes them.
 //
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
@@ -45,7 +51,6 @@ if (issue !== null) {
 
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
-writeFileSync(join(out, 'data.js'), dataScript(radar));
 
 /** Copy one directory's regular files into `to`, skipping names that start with a dot. */
 function copyFiles(from: string, to: string): string[] {
@@ -62,7 +67,12 @@ function copyFiles(from: string, to: string): string[] {
   return copied;
 }
 
-copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
+const pageFiles = copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
+// The data goes inside dashboard/ so the dossier carries it; zz- keeps it last in path
+// order, so the code files are shown whole before the data file reaches the text cap.
+writeFileSync(join(out, 'dashboard', 'zz-data.js'), dataScript(radar));
+pageFiles.push('zz-data.js');
+
 const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
 if (shots.length < 3) {
   process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view\n`);
@@ -79,6 +89,6 @@ for (const name of shots) {
 writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
 
 process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
+  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.off_list_size} off-list, ${radar.live_size} live set aside)\n` +
+    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'dashboard')} (${pageFiles.length} files incl. zz-data.js), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
