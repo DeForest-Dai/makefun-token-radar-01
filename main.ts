@@ -1,4 +1,4 @@
-// Token Radar v3 entry for make.fun's token-radar-01 bounty (Node 22, standard library only).
+// Token Radar v4 entry for make.fun's token-radar-01 bounty (Node 22, standard library only).
 //
 // Reads the sealed DefiLlama snapshot, fits the two-stage model in lib/model.ts on the
 // snapshot's own records (a launch-value curve priced off live tokens, times token odds

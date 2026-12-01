@@ -49,8 +49,9 @@ value, odds and implied value from the shipped coefficients and checks them agai
 
 Farm verdicts price a deposit's share of a drop (default 5% of implied value) against gas
 and T-bill opportunity cost, with an exit line, break-even drop share and break-even odds;
-the page's deposit/drop controls recompute every verdict live, and each detail view carries
-a deposit x drop-share sensitivity grid. Farm plans are derived from each protocol's own
+the page's deposit/drop controls and hourly-wage slider recompute every verdict live into
+four tiers (Robust ≥ $50/hour, Farm ≥ your wage, Thin pays under it, Skip loses), and each
+detail view carries a deposit x drop-share sensitivity grid. Farm plans are derived from each protocol's own
 record (category, chains, TVL, age) — nine steps, each with a cost and a time, ending in a
 one-line budget of the whole position.
 
@@ -63,10 +64,14 @@ one-line budget of the whole position.
 - `lib/model.ts` — the two-stage model (ridge + logistic fits, validation, bootstrap),
   board builder, ledger and farm-verdict generator.
 - `dashboard/` — the static page (no framework, no network): evidence-first layout with
-  keep/drop tables and interval honesty above the board, rank-range and net columns, model
-  panels, detail drawer with nearest priced peers and a sensitivity grid, live-token view,
+  the fit scatter (priced comps, fitted curve, board top rows ringed at implied value),
+  keep/drop tables and interval honesty above the board; ever and next-1-year token odds
+  (the second derived from the same age fit); rank-range and net columns; a reader-set
+  hourly wage that recomputes every farm verdict live into four tiers (Robust / Farm /
+  Thin / Skip); a pin-to-compare tray for up to four rows; model panels; detail drawer
+  with a value waterfall, nearest priced peers and a sensitivity grid; live-token view;
   CSV/JSON export. Deep links: `#detail=<slug>`, `#cat=<category>`,
-  `#verdict=<Farm|Marginal|Skip>`, `#tab=live`.
+  `#verdict=<Robust|Farm|Thin|Skip>`, `#tab=live`.
 - `screenshots/` — the board, a detail view, and a filtered view.
 - `vendor/makefun-board.ts` — make.fun's dossier library, copied as instructed.
 
