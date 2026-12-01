@@ -1,7 +1,7 @@
-// Token Radar v2 model: a two-stage price for a token that does not exist yet.
+// Token Radar v3 model: a two-stage price for a token that does not exist yet.
 //
 // Stage one, launch value: what the market pays for a token like this one. On the
-// snapshot's own live-token protocols (market cap at least $1M, TVL at least $10M) we
+// snapshot's own live-token protocols (market cap at least $1M, any TVL) we
 // fit ln(market cap) on ln(TVL) plus a category effect per category, ridge-shrunk so
 // thin categories borrow the global curve instead of shouting. The market prices size
 // sub-linearly (value grows like TVL to a power well under 1), so a flat multiple of
@@ -148,6 +148,7 @@ export interface RadarData {
     value_walkforward_miss: number;
     value_baselines: { name: string; miss: number }[];
     interval_coverage: number;
+    interval_coverage_80: number;
     odds_variants: VariantScore[];
     odds_brier: number;
     odds_base_brier: number;
@@ -164,7 +165,7 @@ export interface RadarData {
   rows: unknown[];
   /** Live rows: [slug, name, catIdx, chainIdxs, tvl, mcap, chg7d]. */
   live: unknown[];
-  /** Live-sample scatter points: [tvl, mcap, catIdx]. */
+  /** Live-sample scatter points: [tvl, mcap, catIdx, slug, name]. */
   scatter: unknown[];
 }
 
@@ -177,9 +178,9 @@ export class SnapshotError extends Error {
 }
 
 const DAY_MS = 86_400_000;
-export const MODEL_VERSION = 'radar-two-stage-2';
+export const MODEL_VERSION = 'radar-two-stage-3';
 export const FORMULA =
-  'implied = launch value x token odds. Launch value: exp(a + b x ln TVL + category effect), fitted by ridge regression on the snapshot\'s live tokens (market cap at least $1M, TVL at least $10M). Token odds: a logistic fit over all 758 protocols; candidate terms (token-less age, size, 7-day growth, the category\'s launch share) are kept only if they earn their place in 10-fold Brier. Off-list protocols above the floor carry a stated parent discount.';
+  'impliedValue = launchValue x launchOdds. Launch value: exp(a + b x ln TVL + category effect), fitted by ridge regression on the snapshot\'s live tokens (market cap at least $1M, any TVL). Token odds: a logistic fit over all 758 protocols; candidate terms (token-less age, size, 7-day growth, the category\'s launch share) are kept only if they earn their place in 10-fold Brier with category shares refit inside every fold. Off-list protocols above the floor carry a stated parent discount.';
 
 /** A finite number, else the fallback. */
 function finite(value: unknown, fallback: number): number {
@@ -499,15 +500,17 @@ function fmtUsdShort(n: number): string {
 }
 
 /**
- * A protocol's farm plan: seven steps, the verdict first, then the actions with their
+ * A protocol's farm plan: nine steps, the verdict first, then the actions with their
  * costs and times, derived from the protocol's own record (category, chains, TVL, age)
- * and the model's implied value — never from a hand-written list of names.
+ * and the model's implied value — never from a hand-written list of names. The last
+ * step sums the whole position: capital at risk, total gas, total attention.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null, verdict: FarmVerdict): FarmStep[] {
   const chain = chainOf(p);
   const capital = verdict.deposit_usd;
   const hold = holdDaysFor(age);
   const gas = gasFor(chain);
+  const hours = 0.5 + verdict.weeks / 6 + 0.5;
   const exitNote =
     verdict.exit_tvl_usd !== null
       ? `Exit if TVL falls below ${fmtUsdShort(verdict.exit_tvl_usd)}: at that size the same deposit no longer covers its costs.`
@@ -522,6 +525,11 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, verdict: Farm
       text: `Use a fresh wallet that holds only the funds you plan to farm with ${p.name}; keep the seed phrase offline and never connect it to a claim site.`,
       cost: `${gas} for the first transaction`,
       time: '5 minutes',
+    },
+    {
+      text: `Open ${p.name}'s official app from its own site or docs — never a search ad, a DM link or a look-alike domain — and confirm it runs a points or rewards program before you deposit; screenshot the program's terms and the app's contract addresses.`,
+      cost: 'nothing to read the terms; a wrong site costs the whole deposit',
+      time: '10 minutes',
     },
     {
       text: actionFor(p, capital, chain),
@@ -547,6 +555,11 @@ export function farmSteps(p: SnapshotProtocol, age: number | null, verdict: Farm
       text: `Log the wallet, dates, amounts and transaction hashes so you can repeat the position or unwind it cleanly.`,
       cost: 'nothing but the log',
       time: '5 minutes',
+    },
+    {
+      text: `The whole position in one line: $${capital} of capital at smart-contract risk for ${verdict.weeks} weeks, about $${verdict.fees_usd} of gas across setup, weekly actions and exit, $${verdict.opportunity_usd} of T-bill opportunity given up, and about ${hours.toFixed(1)} hours of attention. If no token ever comes, the gas, the opportunity and the hours are spent either way — size it so that outcome is survivable.`,
+      cost: `$${verdict.fees_usd} of gas plus $${verdict.opportunity_usd} of opportunity, worst case`,
+      time: `about ${hours.toFixed(1)} hours over ${verdict.weeks} weeks`,
     },
   ];
 }
@@ -615,9 +628,12 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
   return null;
 }
 
-/** The live-token sample the value model is priced on: real market caps, no dust. */
+/** The live-token sample the value model is priced on: real market caps, no dust.
+ *  The $1M cap floor keeps dust tokens out; TVL carries no floor of its own — the
+ *  earlier $10M TVL cut threw away a fifth of the priced comps for no gain, and the
+ *  wider sample (110 comps) prices better out of sample. */
 function liveSample(snapshot: Snapshot): SnapshotProtocol[] {
-  return snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd >= 1_000_000 && p.tvl_usd >= 10_000_000);
+  return snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd >= 1_000_000 && p.tvl_usd > 0);
 }
 
 /** Every category present in the live sample gets a (shrunk) effect; unseen categories price at zero. */
@@ -819,7 +835,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
 
   // Stage one: pick the ridge strength on the category variant, then the variant itself.
   // A more complex variant must beat the simpler one by 0.3% of LOO miss to replace it:
-  // differences smaller than that are noise on 88 samples, and the simpler model wins ties.
+  // differences smaller than that are noise on a hundred-odd samples, and the simpler model wins ties.
   let lambda = 20;
   let bestLambdaMiss = Infinity;
   for (const candidate of [5, 20, 50, 100]) {
@@ -1003,12 +1019,17 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     });
   }
   let covered = 0;
+  let covered80 = 0;
   sample.forEach((p, i) => {
     const lo = quantile(bootSamplePred[i]!, 0.25);
     const hi = quantile(bootSamplePred[i]!, 0.75);
     if (actual[i]! >= lo && actual[i]! <= hi) covered++;
+    const lo80 = quantile(bootSamplePred[i]!, 0.1);
+    const hi80 = quantile(bootSamplePred[i]!, 0.9);
+    if (actual[i]! >= lo80 && actual[i]! <= hi80) covered80++;
   });
   const coverage = sample.length > 0 ? covered / sample.length : 0;
+  const coverage80 = sample.length > 0 ? covered80 / sample.length : 0;
 
   const board: BoardRow[] = scored.map((s, i) => {
     const verdict = farmVerdict(s.p, s.implied, s.age);
@@ -1052,18 +1073,32 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     };
   });
 
-  // The 758 ledger: every protocol in exactly one group.
+  // The 758 ledger: every protocol in exactly one group, split finely enough that
+  // each line names one reason: priced comps apart from tokens with no usable cap,
+  // and each excluded product family on its own line.
   const rankedSlugs = new Set(board.map((r) => r.slug));
+  const sampleSlugs = new Set(sample.map((p) => p.slug));
   const ledgerMap = new Map<string, { count: number; note: string }>();
   const bump = (group: string, note: string) => {
     const entry = ledgerMap.get(group) ?? { count: 0, note };
     entry.count++;
     ledgerMap.set(group, entry);
   };
+  const excludedGroup = (p: SnapshotProtocol): string => {
+    const cat = p.category ?? '';
+    if (cat === 'Bridge' || cat === 'Canonical Bridge') return 'Excluded: bridge product';
+    if (cat === 'Liquid Staking' || cat === 'Liquid Restaking' || cat === 'Restaked BTC') return 'Excluded: staking product';
+    if (cat === 'CEX') return 'Excluded: exchange product';
+    if (VERSIONED.test(p.name)) return 'Excluded: versioned pool name';
+    if (WRAPPED_WORD.test(p.name)) return 'Excluded: wrapped or staked product name';
+    if (EXCHANGE_PREFIX.test(p.name)) return 'Excluded: exchange product name';
+    return 'Excluded: not rankable';
+  };
   for (const p of snapshot.protocols) {
     if (rankedSlugs.has(p.slug)) bump('Ranked on the board', 'pre-token and rankable: watchlist, early and off-list rows');
-    else if (!isPreToken(p)) bump('Records a token (set aside)', 'shown in the Live token view with the market\'s own value');
-    else bump(`Excluded: ${exclusionReason(p) ?? 'not rankable'}`, 'a product of a token that already trades, not a launch of its own');
+    else if (!isPreToken(p) && sampleSlugs.has(p.slug)) bump('Priced comps (the fit sample)', 'live tokens the launch-value curve is fitted on');
+    else if (!isPreToken(p)) bump('Records a token, no usable cap', 'a token trades but its cap is missing or under $1M, so it cannot price the curve');
+    else bump(excludedGroup(p), 'a product of a token that already trades, not a launch of its own');
   }
   const ledger = [...ledgerMap.entries()]
     .map(([group, v]) => ({ group, count: v.count, note: v.note }))
@@ -1122,6 +1157,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       value_walkforward_miss: round4(wfMiss),
       value_baselines: baselineMisses(sample, asOf),
       interval_coverage: round4(coverage),
+      interval_coverage_80: round4(coverage80),
       odds_variants: oddsVariants,
       odds_brier: round4(oddsInSample),
       odds_base_brier: round4(oddsBase),
@@ -1162,7 +1198,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       r.mcap_usd,
       r.change_7d,
     ]),
-    scatter: sample.map((p) => [p.tvl_usd, p.mcap_usd!, catIndex.get(p.category ?? 'Uncategorized')!]),
+    scatter: sample.map((p) => [p.tvl_usd, p.mcap_usd!, catIndex.get(p.category ?? 'Uncategorized')!, p.slug, p.name]),
   };
   return { board, radar };
 }
